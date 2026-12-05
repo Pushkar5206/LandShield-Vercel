@@ -1,7 +1,6 @@
 from __future__ import annotations
 import json
 import math
-from pathlib import Path
 from typing import Optional
 
 import joblib
@@ -15,8 +14,7 @@ class ModelRegistry:
     """Loads and runs only the supplied artifacts that are genuinely usable.
 
     - Model 1: calibrated susceptibility classifier (ACTIVE).
-    - Model 2: reconstructed PyTorch NN — DISABLED until the original class is
-      supplied (state_dict loads, but activations/dropout are unverified).
+    - Model 2: reconstructed NN — DISABLED until the original class is supplied.
     - Model 3: IsolationForest anomaly evidence (ACTIVE).
     - Model 4: supplied artifact is a climate classifier, NOT spatial
       vulnerability -> DISABLED.
@@ -74,27 +72,11 @@ class ModelRegistry:
 
         # Model 2 (reconstructed)
         try:
-            import torch
-            import torch.nn as nn
-
-            class DynamicRiskNN(nn.Module):
-                def __init__(self):
-                    super().__init__()
-                    self.network = nn.Sequential(
-                        nn.Linear(34, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.3),
-                        nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(), nn.Dropout(0.2),
-                        nn.Linear(32, 16), nn.ReLU(), nn.Linear(16, 1), nn.Sigmoid(),
-                    )
-
-                def forward(self, x):
-                    return self.network(x)
-
-            model = DynamicRiskNN()
-            state = torch.load(MODEL_DIR / "model2" / "model2_dynamic_risk_nn.pth", map_location="cpu", weights_only=True)
-            model.load_state_dict(state, strict=True)
-            model.eval()
-            self.m2 = model
-            self.m2_pre = joblib.load(MODEL_DIR / "model2" / "model2_preprocessor.pkl")
+            self.m2 = json.loads(
+                (MODEL_DIR / "model2" / "model2_dynamic_risk_nn_weights.json").read_text()
+            )["state_dict"]
+            preprocessor = joblib.load(MODEL_DIR / "model2" / "model2_preprocessor.pkl")
+            self.m2_pre = preprocessor["preprocessor"] if isinstance(preprocessor, dict) else preprocessor
             cfg = json.loads((MODEL_DIR / "model2" / "model2_feature_config.json").read_text())
             self.m2_features = cfg["feature_order"]
             self.status["model2"] = {
@@ -102,11 +84,11 @@ class ModelRegistry:
                 "loaded": True,
                 "enabled": ENABLE_RECONSTRUCTED_MODEL2,
                 "status": "ACTIVE" if ENABLE_RECONSTRUCTED_MODEL2 else "DISABLED",
-                "artifact": "model2_dynamic_risk_nn.pth",
-                "framework": "PyTorch (state_dict)",
+                "artifact": "model2_dynamic_risk_nn_weights.json",
+                "framework": "NumPy (exported PyTorch state_dict)",
                 "n_features": len(self.m2_features),
-                "reason": ("Original Model 2 class definition missing; state_dict strictly validates a "
-                           "34->64->32->16->1 architecture but activations/dropout cannot be confirmed."),
+                "reason": ("Original Model 2 class definition is missing. The checkpoint supports a "
+                           "34->64->32->16->1 architecture, but its training activations cannot be confirmed."),
                 "note": "Enable only with ENABLE_RECONSTRUCTED_MODEL2=true.",
             }
         except Exception as e:  # noqa: BLE001
@@ -126,31 +108,16 @@ class ModelRegistry:
 
         # Fusion
         try:
-            import torch
-            import torch.nn as nn
-
-            class FusionNN(nn.Module):
-                def __init__(self):
-                    super().__init__()
-                    self.net = nn.Sequential(
-                        nn.Linear(4, 16), nn.LayerNorm(16), nn.ReLU(), nn.Dropout(0.2),
-                        nn.Linear(16, 8), nn.ReLU(), nn.Linear(8, 1), nn.Sigmoid(),
-                    )
-
-                def forward(self, x):
-                    return self.net(x)
-
-            f = FusionNN()
-            f.load_state_dict(torch.load(MODEL_DIR / "fusion" / "fusion_model.pth", map_location="cpu", weights_only=True))
-            f.eval()
-            self.fusion = f
+            self.fusion = json.loads(
+                (MODEL_DIR / "fusion" / "fusion_model_weights.json").read_text()
+            )["state_dict"]
             self.fusion_scaler = joblib.load(MODEL_DIR / "fusion" / "feature_scaler.pkl")
             self.status["fusion"] = {
                 "name": "Fusion Decision Engine",
                 "loaded": True,
                 "enabled": ENABLE_EXPERIMENTAL_FUSION,
                 "status": "ACTIVE" if ENABLE_EXPERIMENTAL_FUSION else "DISABLED",
-                "framework": "PyTorch",
+                "framework": "NumPy (exported PyTorch state_dict)",
                 "inputs": ["susceptibility_prob", "dynamic_prob", "anomaly_score", "spatial_vulnerability_score"],
                 "reason": ("Requires Model 2 dynamic_prob and a real Model 4 spatial_vulnerability_score. "
                            "Experimental mode substitutes a GIS exposure proxy."),
@@ -222,11 +189,9 @@ class ModelRegistry:
 
         if ENABLE_RECONSTRUCTED_MODEL2 and self.m2 is not None and self.m2_pre is not None:
             try:
-                import torch
                 df = pd.DataFrame([[features.get(k) for k in self.m2_features]], columns=self.m2_features)
                 x = self.m2_pre.transform(df)
-                with torch.no_grad():
-                    p = float(self.m2(torch.as_tensor(x, dtype=torch.float32)).reshape(-1)[0].item())
+                p = float(_forward_model2(x, self.m2).reshape(-1)[0])
                 out["dynamic_prob"] = max(0.0, min(1.0, p))
             except Exception as e:  # noqa: BLE001
                 self.status["model2"]["inference_error"] = str(e)
@@ -248,14 +213,65 @@ class ModelRegistry:
             required = ["susceptibility_prob", "dynamic_prob", "anomaly_score"]
             if spatial_proxy is not None and all(k in out for k in required) and self.m2 is not None:
                 try:
-                    import torch
                     arr = np.array([[out["susceptibility_prob"], out["dynamic_prob"], out["anomaly_score"], spatial_proxy]])
                     scaled = self.fusion_scaler.transform(arr)
-                    with torch.no_grad():
-                        fp = float(self.fusion(torch.as_tensor(scaled, dtype=torch.float32)).reshape(-1)[0].item())
+                    fp = float(_forward_fusion(scaled, self.fusion).reshape(-1)[0])
                     out["fusion_prob"] = max(0.0, min(1.0, fp))
                     out["spatial_vulnerability_score"] = spatial_proxy
                     out["fusion_mode"] = "experimental_proxy"
                 except Exception as e:  # noqa: BLE001
                     self.status["fusion"]["inference_error"] = str(e)
         return out
+
+
+def _linear(values: np.ndarray, state: dict, prefix: str) -> np.ndarray:
+    weight = np.asarray(state[f"{prefix}.weight"], dtype=np.float32)
+    bias = np.asarray(state[f"{prefix}.bias"], dtype=np.float32)
+    return np.asarray(values, dtype=np.float32) @ weight.T + bias
+
+
+def _relu(values: np.ndarray) -> np.ndarray:
+    return np.maximum(values, np.float32(0))
+
+
+def _sigmoid(values: np.ndarray) -> np.ndarray:
+    values = np.asarray(values, dtype=np.float32)
+    positive = values >= 0
+    result = np.empty_like(values)
+    result[positive] = 1 / (1 + np.exp(-values[positive]))
+    exp_values = np.exp(values[~positive])
+    result[~positive] = exp_values / (1 + exp_values)
+    return result
+
+
+def _batch_norm(values: np.ndarray, state: dict, prefix: str) -> np.ndarray:
+    values = np.asarray(values, dtype=np.float32)
+    mean = np.asarray(state[f"{prefix}.running_mean"], dtype=np.float32)
+    variance = np.asarray(state[f"{prefix}.running_var"], dtype=np.float32)
+    weight = np.asarray(state[f"{prefix}.weight"], dtype=np.float32)
+    bias = np.asarray(state[f"{prefix}.bias"], dtype=np.float32)
+    normalized = (values - mean) / np.sqrt(variance + np.float32(1e-5))
+    return normalized * weight + bias
+
+
+def _forward_model2(values: np.ndarray, state: dict) -> np.ndarray:
+    values = _linear(values, state, "network.0")
+    values = _relu(_batch_norm(values, state, "network.1"))
+    values = _linear(values, state, "network.4")
+    values = _relu(_batch_norm(values, state, "network.5"))
+    values = _relu(_linear(values, state, "network.8"))
+    return _sigmoid(_linear(values, state, "network.10"))
+
+
+def _forward_fusion(values: np.ndarray, state: dict) -> np.ndarray:
+    values = _linear(values, state, "net.0")
+    values = np.asarray(values, dtype=np.float32)
+    mean = np.mean(values, axis=1, keepdims=True, dtype=np.float32)
+    centered = values - mean
+    variance = np.mean(centered * centered, axis=1, keepdims=True, dtype=np.float32)
+    normalized = centered / np.sqrt(variance + np.float32(1e-5))
+    normalized = normalized * np.asarray(state["net.1.weight"], dtype=np.float32)
+    normalized += np.asarray(state["net.1.bias"], dtype=np.float32)
+    values = _relu(normalized)
+    values = _relu(_linear(values, state, "net.4"))
+    return _sigmoid(_linear(values, state, "net.6"))

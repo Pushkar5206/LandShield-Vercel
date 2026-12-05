@@ -1,0 +1,2 @@
+# Optional local tool for regenerating the compact NumPy model weights.
+torch>=2.2,<3

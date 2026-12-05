@@ -12,6 +12,7 @@
       "functions": {
         "app/main.py": {
           "includeFiles": "model_artifacts/**",
+          "excludeFiles": "model_artifacts/**/*.pth",
           "maxDuration": 60
         }
       }

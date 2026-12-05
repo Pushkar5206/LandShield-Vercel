@@ -52,7 +52,7 @@ FastAPI modular backend (app/)
 ## Requirements
 
 - Node.js 20+, npm 10+
-- Python 3.11+ (this machine: Python 3.13.5, torch 2.14.0+cpu, scikit-learn 1.6.1)
+- Python 3.11+ (this machine: Python 3.13.5, scikit-learn 1.6.1; PyTorch is only needed to regenerate exported weights)
 
 ## Install and run
 
@@ -101,9 +101,21 @@ server. This project currently uses in-memory SSE subscribers and background
 hotspot refresh tasks, SQLite persistence, and local uploads. Those features
 are not reliable across function instances or deployments; configure shared
 managed storage and a shared realtime service before relying on them in
-production. The backend also declares PyTorch in `backend/requirements.txt`;
-check the Vercel Python function bundle-size limit before deployment, since
-the dependency and model artifacts may exceed it.
+production. The backend's compact NumPy inference path avoids installing
+PyTorch in the deployed function. The original PyTorch checkpoints are
+excluded from the function bundle; exported JSON weights are used for Model 2
+and fusion inference. Vercel's standard Python function bundle limit is
+500 MB uncompressed. Set `VERCEL_ANALYZE_BUILD_OUTPUT=1` in the Vercel project
+environment and redeploy to see the final size and largest bundled files.
+
+To regenerate the compact weight files after replacing either checkpoint,
+install the optional export dependency and run the exporter from the project
+root:
+
+```powershell
+python -m pip install -r backend/requirements-export.txt
+python backend/scripts/export_numpy_weights.py
+```
 
 ## Live-alert demo over the LAN
 
@@ -158,7 +170,7 @@ python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 ## Model notes
 
 - **Model 1** — `CalibratedClassifierCV(LogisticRegression)` on 30 features, preprocessed by `SimpleImputer → RobustScaler`. ACTIVE. Feeding fractions for `Soil_Moisture_Content`/`Soil_Saturation` fixed the saturation bug.
-- **Model 2** — PyTorch state dict implies `34 → 64 → 32 → 16 → 1`; reconstruction-enabled path is opt-in, OFF by default.
+- **Model 2** — PyTorch state dict implies `34 → 64 → 32 → 16 → 1`; exported weights run through NumPy, reconstruction-enabled path is opt-in, OFF by default.
 - **Model 3** — IsolationForest anomaly evidence, ACTIVE as supporting evidence only.
 - **Model 4 / Fusion** — Model 4 is a 5-class climate classifier; not compatible with the fusion spatial-vulnerability input. Fusion DISABLED by default.
 
