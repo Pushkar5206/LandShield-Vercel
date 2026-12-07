@@ -1,12 +1,19 @@
 from __future__ import annotations
 import os
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BASE_DIR / ".env")
 MODEL_DIR = BASE_DIR / "model_artifacts"
-DATA_DIR = BASE_DIR / "data"
+IS_SERVERLESS_RUNTIME = os.getenv("VERCEL") == "1" or bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+DEFAULT_DATA_DIR = (
+    Path(tempfile.gettempdir()) / "landshield"
+    if IS_SERVERLESS_RUNTIME
+    else BASE_DIR / "data"
+)
+DATA_DIR = Path(os.getenv("LANDSHIELD_DATA_DIR", str(DEFAULT_DATA_DIR)))
 UPLOAD_DIR = DATA_DIR / "uploads"
 DB_PATH = Path(os.getenv("LANDSHIELD_DB_PATH", str(DATA_DIR / "landshield.db")))
 
@@ -104,4 +111,5 @@ EMAIL_FROM = os.getenv("EMAIL_FROM", "").strip()
 CORS_ORIGINS = [v.strip() for v in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if v.strip()]
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

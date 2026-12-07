@@ -159,7 +159,7 @@ export function LeafletRiskMap() {
                 <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-4">
                   <div className="flex items-center gap-2 text-red-300 text-sm font-semibold"><AlertTriangle className="w-4 h-4" /> Backend unavailable</div>
                   <p className="text-xs text-red-200/70 mt-2 break-words">{error}</p>
-                  <p className="text-[10px] text-slate-500 mt-3">Start the FastAPI backend on port 8000 and retry.</p>
+                  <p className="text-[10px] text-slate-500 mt-3">Check the backend&apos;s /api/health endpoint and Vercel function logs, then retry.</p>
                 </div>
               )}
 

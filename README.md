@@ -101,8 +101,11 @@ server. This project currently uses in-memory SSE subscribers and background
 hotspot refresh tasks, SQLite persistence, and local uploads. Those features
 are not reliable across function instances or deployments; configure shared
 managed storage and a shared realtime service before relying on them in
-production. The backend's compact NumPy inference path avoids installing
-PyTorch in the deployed function. The original PyTorch checkpoints are
+production. In Vercel, the SQLite database and uploads are written under
+`/tmp/landshield`, which avoids writes to the read-only function bundle but is
+ephemeral and not shared across instances. The backend's compact NumPy
+inference path avoids installing PyTorch in the deployed function. The
+original PyTorch checkpoints are
 excluded from the function bundle; exported JSON weights are used for Model 2
 and fusion inference. Vercel's standard Python function bundle limit is
 500 MB uncompressed. Set `VERCEL_ANALYZE_BUILD_OUTPUT=1` in the Vercel project
